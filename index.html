@@ -978,6 +978,17 @@
         }
       }, [availableSemesters, selectedSemester]);
 
+      // ป้องกันการเผลอปิดแท็บหรือรีเฟรชหน้าเว็บระหว่างกำลังอัปโหลดภาพถ่ายและบันทึกข้อมูล
+      useEffect(() => {
+        if (!submitting) return;
+        const handleBeforeUnload = (e) => {
+          e.preventDefault();
+          e.returnValue = '';
+        };
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+      }, [submitting]);
+
       // ตรวจสอบประวัติการรายงานของแต่ละกิจกรรมในโครงการที่เลือก เพื่อแจ้งเตือนกันส่งซ้ำ
       const activityReportsMap = useMemo(() => {
         const map = {};
@@ -1640,7 +1651,11 @@
               <div className="bg-white rounded-[2rem] shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto flex flex-col transform transition-all">
                 <div className="sticky top-0 bg-white border-b p-5 flex justify-between items-center z-10 print-hidden">
                   <h4 className="text-lg font-bold text-slate-800">โปรดตรวจทานเอกสารก่อนกดยืนยัน</h4>
-                  <button onClick={() => setShowConfirm(false)} className="text-slate-400 hover:text-slate-600 p-1.5 rounded-xl hover:bg-slate-100 transition-colors">
+                  <button
+                    disabled={submitting}
+                    onClick={() => { if (!submitting) setShowConfirm(false); }}
+                    className={`p-1.5 rounded-xl transition-colors ${submitting ? 'text-slate-300 cursor-not-allowed' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}
+                  >
                     <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
                   </button>
                 </div>
@@ -1714,16 +1729,27 @@
                   </div>
                 </div>
 
-                <div className="bg-slate-50 border-t p-4 flex justify-end space-x-3 rounded-b-3xl print-hidden">
-                  <button onClick={() => setShowConfirm(false)} className="px-5 py-2.5 text-slate-600 font-bold hover:bg-slate-200 rounded-xl transition-all">กลับไปแก้ไข</button>
-                  <button onClick={executeSubmit} disabled={submitting} className="px-6 py-2.5 bg-green-600 hover:bg-green-700 text-white font-extrabold rounded-xl transition-all flex items-center justify-center gap-2 shadow w-64">
-                    {submitting ? (
-                      <>
-                        <svg className="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-                        <span className="text-sm">กำลังบันทึกข้อมูล...</span>
-                      </>
-                    ) : 'บันทึกรายงานเข้าระบบ'}
-                  </button>
+                <div className="bg-slate-50 border-t p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-b-3xl print-hidden">
+                  <div className="text-xs font-bold text-amber-700">
+                    {submitting ? '⏳ กำลังอัปโหลดภาพถ่ายและบันทึกข้อมูล กรุณาอย่าปิดแท็บหรือรีเฟรชหน้าเว็บ...' : ''}
+                  </div>
+                  <div className="flex justify-end space-x-3">
+                    <button
+                      disabled={submitting}
+                      onClick={() => { if (!submitting) setShowConfirm(false); }}
+                      className={`px-5 py-2.5 font-bold rounded-xl transition-all ${submitting ? 'text-slate-300 cursor-not-allowed' : 'text-slate-600 hover:bg-slate-200'}`}
+                    >
+                      กลับไปแก้ไข
+                    </button>
+                    <button onClick={executeSubmit} disabled={submitting} className="px-6 py-2.5 bg-green-600 hover:bg-green-700 disabled:opacity-80 text-white font-extrabold rounded-xl transition-all flex items-center justify-center gap-2 shadow w-64">
+                      {submitting ? (
+                        <>
+                          <svg className="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                          <span className="text-sm">กำลังบันทึกข้อมูล...</span>
+                        </>
+                      ) : 'บันทึกรายงานเข้าระบบ'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
