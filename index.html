@@ -285,32 +285,103 @@
       return 'รองผู้อำนวยการโรงเรียน';
     };
 
-    const getDirectDriveUrl = (url) => {
+    const unwrapImageUrl = (url) => {
       if (!url) return '';
       if (typeof url === 'object') {
-        if (url.preview) return getDirectDriveUrl(url.preview);
-        if (url.url) return getDirectDriveUrl(url.url);
+        if (url.preview) return unwrapImageUrl(url.preview);
+        if (url.url) return unwrapImageUrl(url.url);
+        return '';
       }
-      if (typeof url !== 'string') return '';
-      if (url.startsWith('data:image')) return url;
-      
-      const match = url.match(/\/d\/([^\/\?]+)/) || 
-                    url.match(/id=([^&]+)/) ||
-                    url.match(/\/file\/d\/([^\/]+)/);
-                    
-      if (match && match[1]) {
-        const fileId = match[1];
-        return `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000`;
-      }
-      return url;
+      return typeof url === 'string' ? url.trim() : '';
     };
+
+    const extractDriveFileIdClient = (url) => {
+      const str = unwrapImageUrl(url);
+      if (!str || str.startsWith('data:image')) return '';
+      const match = str.match(/\/d\/([^\/\?]+)/) ||
+                    str.match(/id=([^&]+)/) ||
+                    str.match(/\/file\/d\/([^\/]+)/);
+      return match && match[1] ? match[1] : '';
+    };
+
+    // ลำดับลิงก์สำรองสำหรับแสดงภาพ Google Drive บนทุกเบราว์เซอร์ (Chrome / Safari / iOS / โหมดไม่ระบุตัวตน)
+    const getDriveImageCandidates = (url) => {
+      const str = unwrapImageUrl(url);
+      if (!str) return [];
+      if (str.startsWith('data:image')) return [str];
+      const fileId = extractDriveFileIdClient(str);
+      if (fileId) {
+        return [
+          `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000`,
+          `https://lh3.googleusercontent.com/d/${fileId}=w1000`,
+          `https://drive.google.com/uc?export=view&id=${fileId}`
+        ];
+      }
+      return [str];
+    };
+
+    const getDirectDriveUrl = (url) => {
+      const cands = getDriveImageCandidates(url);
+      return cands.length > 0 ? cands[0] : '';
+    };
+
+    const getDriveOriginalUrl = (url) => {
+      const fileId = extractDriveFileIdClient(url);
+      if (fileId) return `https://drive.google.com/file/d/${fileId}/view`;
+      return getDirectDriveUrl(url);
+    };
+
+    const buildPrintImgTag = (rawUrl, styleStr) => {
+      const cands = getDriveImageCandidates(rawUrl);
+      if (cands.length === 0) return '';
+      const primary = escapeHtml(cands[0]);
+      const fallbacks = escapeHtml(JSON.stringify(cands.slice(1)));
+      return `<img src="${primary}" data-fallbacks="${fallbacks}" referrerpolicy="no-referrer" style="${styleStr}" />`;
+    };
+
+    function DriveImage({ src, alt, className }) {
+      const candidates = useMemo(() => getDriveImageCandidates(src), [src]);
+      const [candIdx, setCandIdx] = useState(0);
+      const [failedAll, setFailedAll] = useState(false);
+
+      useEffect(() => {
+        setCandIdx(0);
+        setFailedAll(false);
+      }, [src]);
+
+      if (failedAll || candidates.length === 0) {
+        return (
+          <div className="w-full h-full flex flex-col items-center justify-center bg-slate-100 text-slate-400 p-2 text-center">
+            <svg className="w-5 h-5 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
+            <span className="text-[9px] font-bold leading-tight">คลิกเพื่อเปิดดูใน Drive</span>
+          </div>
+        );
+      }
+
+      return (
+        <img
+          src={candidates[candIdx]}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className={className}
+          onError={() => {
+            if (candIdx + 1 < candidates.length) {
+              setCandIdx(candIdx + 1);
+            } else {
+              setFailedAll(true);
+            }
+          }}
+        />
+      );
+    }
 
     const triggerPrint = (htmlContent) => {
       const container = document.getElementById('print-content');
       if (!container) return;
       container.innerHTML = htmlContent;
       
-      // รอให้ภาพถ่ายโหลดเสร็จสมบูรณ์ก่อนเรียกใช้คำสั่ง print()
+      // รอให้ภาพถ่ายโหลดเสร็จสมบูรณ์ (รวมถึงลองลิงก์สำรองอัตโนมัติหากลิงก์หลักติดข้อจำกัดเบราว์เซอร์)
       const imgs = Array.from(container.querySelectorAll('img'));
       if (imgs.length === 0) {
         setTimeout(() => window.print(), 150);
@@ -348,22 +419,35 @@
         }
       }, 300);
 
+      const markDone = () => {
+        loaded++;
+        if (loaded >= total) setTimeout(doPrint, 120);
+      };
+
       imgs.forEach(img => {
         if (img.complete && img.naturalWidth > 0) {
           loaded++;
         } else {
           img.onload = () => {
-            loaded++;
-            if (loaded >= total) setTimeout(doPrint, 120);
+            markDone();
           };
           img.onerror = () => {
-            loaded++;
-            if (loaded >= total) setTimeout(doPrint, 120);
+            try {
+              const rawFb = img.getAttribute('data-fallbacks');
+              const fallbacks = rawFb ? JSON.parse(rawFb) : [];
+              if (Array.isArray(fallbacks) && fallbacks.length > 0) {
+                const nextUrl = fallbacks.shift();
+                img.setAttribute('data-fallbacks', JSON.stringify(fallbacks));
+                img.src = nextUrl;
+                return;
+              }
+            } catch (e) {}
+            markDone();
           };
         }
       });
 
-      const maxTimer = setTimeout(doPrint, 4500);
+      const maxTimer = setTimeout(doPrint, 6000);
       if (loaded >= total) {
         setTimeout(doPrint, 150);
       }
@@ -381,8 +465,8 @@
 
       const imagesHtml = (imgs && imgs.length > 0)
         ? imgs.map((img, i) => {
-            const src = escapeHtml(getDirectDriveUrl(img.preview || img));
-            return `<div style="display:inline-block;width:calc(50% - 8px);margin:4px;box-sizing:border-box;vertical-align:top;"><img src="${src}" style="width:100%;height:220px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;" /><p style="text-align:center;font-size:10px;color:#64748b;margin:4px 0 0 0;">ภาพที่ ${i + 1}</p></div>`;
+            const imgTag = buildPrintImgTag(img.preview || img, 'width:100%;height:220px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;');
+            return `<div style="display:inline-block;width:calc(50% - 8px);margin:4px;box-sizing:border-box;vertical-align:top;">${imgTag}<p style="text-align:center;font-size:10px;color:#64748b;margin:4px 0 0 0;">ภาพที่ ${i + 1}</p></div>`;
           }).join('')
         : '<p style="color:#94a3b8;font-style:italic;">ไม่มีรูปแนบ</p>';
 
@@ -539,10 +623,10 @@
 
       const activityImagesHtml = photoEntries.length > 0
         ? photoEntries.map(({ act, sub, firstImg }) => {
-            const src = escapeHtml(getDirectDriveUrl(firstImg.preview || firstImg));
+            const imgTag = buildPrintImgTag(firstImg.preview || firstImg, 'width:100%;height:190px;object-fit:cover;border-radius:8px;border:1px solid #cbd5e1;');
             return `
               <div style="display:inline-block;width:calc(50% - 10px);margin:5px;vertical-align:top;box-sizing:border-box;border:1px solid #e2e8f0;border-radius:10px;padding:10px;background:#f8fafc;page-break-inside:avoid;">
-                <img src="${src}" style="width:100%;height:190px;object-fit:cover;border-radius:8px;border:1px solid #cbd5e1;" />
+                ${imgTag}
                 <div style="margin-top:8px;font-size:11px;">
                   <strong style="color:#1e293b;display:block;font-size:12px;line-height:1.3;">กิจกรรม: ${escapeHtml(act.name)}</strong>
                   <div style="color:#64748b;font-size:10px;margin-top:3px;display:flex;justify-content:space-between;flex-wrap:wrap;">
@@ -1146,7 +1230,7 @@
         const timeStr = now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
 
         const imagesHtml = (d.images && d.images.length > 0)
-          ? d.images.map((img, i) => `<div style="display:inline-block;width:calc(50% - 8px);margin:4px;box-sizing:border-box;vertical-align:top;"><img src="${escapeHtml(getDirectDriveUrl(img.preview || img))}" style="width:100%;height:220px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;" /><p style="text-align:center;font-size:10px;color:#64748b;margin:4px 0 0 0;">ภาพที่ ${i + 1}</p></div>`).join('')
+          ? d.images.map((img, i) => `<div style="display:inline-block;width:calc(50% - 8px);margin:4px;box-sizing:border-box;vertical-align:top;">${buildPrintImgTag(img.preview || img, 'width:100%;height:220px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;')}<p style="text-align:center;font-size:10px;color:#64748b;margin:4px 0 0 0;">ภาพที่ ${i + 1}</p></div>`).join('')
           : '<p style="color:#94a3b8;font-style:italic;">ไม่มีรูปแนบ</p>';
 
         const scoresHtml = (d.isAchieved && d.computedStats)
@@ -2562,10 +2646,11 @@
                          </div>
                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                             {(viewingSub.images || viewingSub.imageUrls.map(u => ({ preview: u }))).map((img, idx) => {
-                               const src = getDirectDriveUrl(img.preview || img);
+                               const rawUrl = img.preview || img;
+                               const fullLink = getDriveOriginalUrl(rawUrl);
                                return (
-                                  <a key={idx} href={src} target="_blank" rel="noopener noreferrer" className="block group relative rounded-xl overflow-hidden border border-slate-200 aspect-video bg-slate-200 shadow-sm">
-                                     <img src={src} alt={`รูปภาพที่ ${idx + 1}`} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                                  <a key={idx} href={fullLink} target="_blank" rel="noopener noreferrer" className="block group relative rounded-xl overflow-hidden border border-slate-200 aspect-video bg-slate-200 shadow-sm">
+                                     <DriveImage src={rawUrl} alt={`รูปภาพที่ ${idx + 1}`} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                                      <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-bold">
                                         ดูรูปเต็ม ↗
                                      </div>
@@ -3593,10 +3678,11 @@
                          </div>
                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                             {(viewingSub.images || viewingSub.imageUrls.map(u => ({ preview: u }))).map((img, idx) => {
-                               const src = getDirectDriveUrl(img.preview || img);
+                               const rawUrl = img.preview || img;
+                               const fullLink = getDriveOriginalUrl(rawUrl);
                                return (
-                                  <a key={idx} href={src} target="_blank" rel="noopener noreferrer" className="block group relative rounded-xl overflow-hidden border border-slate-200 aspect-video bg-slate-200 shadow-sm">
-                                     <img src={src} alt={`รูปภาพที่ ${idx + 1}`} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                                  <a key={idx} href={fullLink} target="_blank" rel="noopener noreferrer" className="block group relative rounded-xl overflow-hidden border border-slate-200 aspect-video bg-slate-200 shadow-sm">
+                                     <DriveImage src={rawUrl} alt={`รูปภาพที่ ${idx + 1}`} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                                      <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-bold">
                                         ดูรูปเต็ม ↗
                                      </div>
